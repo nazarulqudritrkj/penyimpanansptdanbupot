@@ -1,16 +1,20 @@
 -- ============================================================================
--- TAXVAULT INDONESIA - SUPABASE POSTGRESQL SCHEMA, INDEXES, STORAGE & RLS
+-- TAXVAULT INDONESIA - FINAL SUPABASE SCHEMA (ALL-IN-ONE, TANPA LOGIN/REGIS)
 -- ============================================================================
--- Jalankan script ini di Supabase Dashboard -> SQL Editor (satu kali).
+-- Jalankan SATU script ini di Supabase Dashboard -> SQL Editor.
+-- Script ini idempotent (aman dijalankan ulang tanpa error).
 -- Mencakup:
 --   1. Extension & ENUM types
 --   2. Tabel: user_profiles, companies, tax_documents, audit_logs
---   3. Triggers: updated_at & auto-create profile saat user signup
---   4. Helper functions untuk RBAC (admin, staff_pajak, viewer)
---   5. Indexes untuk performa pencarian & matriks kelengkapan bulanan
---   6. Row Level Security (RLS) policies
---   7. Storage bucket privat `tax-vault` & policies
---   8. RPC helper: get_monthly_completeness
+--   3. Indexes untuk pencarian & hierarki folder
+--   4. Triggers: updated_at, handle_new_user, handle_document_revision
+--   5. RPC helper: get_monthly_completeness
+--   6. Row Level Security (RLS) & policies akses langsung (anon & authenticated)
+--   7. Storage bucket `tax-vault` & policies akses langsung
+--
+-- PERINGATAN KEAMANAN:
+--   Karena login/registrasi dinonaktifkan, policy `anon` mengizinkan siapa pun
+--   yang memiliki URL aplikasi dan publishable key untuk membaca/mengubah data.
 -- ============================================================================
 
 -- 1. Extensions & ENUMs
@@ -49,7 +53,7 @@ begin
 end $$;
 
 -- 2. Tables
--- 2a. User profiles (RBAC)
+-- 2a. User profiles (tetap dipertahankan untuk kompatibilitas skema)
 create table if not exists public.user_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text not null,
@@ -77,8 +81,6 @@ create table if not exists public.companies (
 -- 2c. Metadata Dokumen Pajak & Versi Revisi
 -- Hierarki path di Storage bucket `tax-vault`:
 --   {npwp_digits}/{tax_year}/{period_month_2digit}/{category}/{standardized_file_name}
--- Contoh:
---   012345678901000/2026/03/bupot_pph23/012345678901000_PT-Maju-Jaya_2026-03_BUPOT-PPh23_BP23-001.pdf
 create table if not exists public.tax_documents (
   id uuid primary key default gen_random_uuid(),
   company_id uuid not null references public.companies(id) on delete restrict,
@@ -176,63 +178,6 @@ create trigger trg_tax_documents_updated_at
   before update on public.tax_documents
   for each row execute function public.handle_updated_at();
 
--- Auto-create user_profiles saat user baru dibuat di Auth
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer set search_path = public
-as $$
-begin
-  insert into public.user_profiles (id, email, full_name, role)
-  values (
-    new.id,
-    coalesce(new.email, ''),
-    coalesce(new.raw_user_meta_data ->> 'full_name', split_part(coalesce(new.email, ''), '@', 1)),
-    'viewer'
-  )
-  on conflict (id) do nothing;
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_user();
-
--- Helper RBAC functions (security definer untuk menghindari rekursi RLS)
-create or replace function public.current_user_role()
-returns public.app_role
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select role from public.user_profiles
-  where id = auth.uid() and is_active = true
-  limit 1;
-$$;
-
-create or replace function public.is_admin()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select coalesce(public.current_user_role() = 'admin', false);
-$$;
-
-create or replace function public.can_write_tax_data()
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select coalesce(public.current_user_role() in ('admin', 'staff_pajak'), false);
-$$;
-
 -- Trigger otomatis menandai versi lama sebagai is_latest = false saat pembetulan diunggah
 create or replace function public.handle_document_revision()
 returns trigger
@@ -307,92 +252,49 @@ as $$
   order by c.name asc, m.m asc;
 $$;
 
--- 5. Row Level Security (RLS)
+-- 5. Row Level Security (RLS) - Akses Langsung Tanpa Login
 alter table public.user_profiles enable row level security;
 alter table public.companies enable row level security;
 alter table public.tax_documents enable row level security;
 alter table public.audit_logs enable row level security;
 
--- user_profiles policies
-drop policy if exists "profiles_select_self_or_admin" on public.user_profiles;
-create policy "profiles_select_self_or_admin"
-  on public.user_profiles for select
-  to authenticated
-  using (id = auth.uid() or public.is_admin());
-
-drop policy if exists "profiles_update_admin_only" on public.user_profiles;
-create policy "profiles_update_admin_only"
-  on public.user_profiles for update
-  to authenticated
-  using (public.is_admin())
-  with check (public.is_admin());
-
--- companies policies
+-- Bersihkan policy lama (auth) bila ada
 drop policy if exists "companies_select_authenticated" on public.companies;
-create policy "companies_select_authenticated"
-  on public.companies for select
-  to authenticated
-  using (true);
-
 drop policy if exists "companies_insert_writer" on public.companies;
-create policy "companies_insert_writer"
-  on public.companies for insert
-  to authenticated
-  with check (public.can_write_tax_data());
-
 drop policy if exists "companies_update_writer" on public.companies;
-create policy "companies_update_writer"
-  on public.companies for update
-  to authenticated
-  using (public.can_write_tax_data())
-  with check (public.can_write_tax_data());
-
 drop policy if exists "companies_delete_admin" on public.companies;
-create policy "companies_delete_admin"
-  on public.companies for delete
-  to authenticated
-  using (public.is_admin());
 
--- tax_documents policies
 drop policy if exists "tax_docs_select_authenticated" on public.tax_documents;
-create policy "tax_docs_select_authenticated"
-  on public.tax_documents for select
-  to authenticated
-  using (is_deleted = false or public.is_admin());
-
 drop policy if exists "tax_docs_insert_writer" on public.tax_documents;
-create policy "tax_docs_insert_writer"
-  on public.tax_documents for insert
-  to authenticated
-  with check (public.can_write_tax_data());
-
 drop policy if exists "tax_docs_update_writer" on public.tax_documents;
-create policy "tax_docs_update_writer"
-  on public.tax_documents for update
-  to authenticated
-  using (public.can_write_tax_data())
-  with check (public.can_write_tax_data());
-
 drop policy if exists "tax_docs_delete_admin" on public.tax_documents;
-create policy "tax_docs_delete_admin"
-  on public.tax_documents for delete
-  to authenticated
-  using (public.is_admin());
 
--- audit_logs policies
 drop policy if exists "audit_logs_select_authenticated" on public.audit_logs;
-create policy "audit_logs_select_authenticated"
-  on public.audit_logs for select
-  to authenticated
-  using (public.is_admin() or user_id = auth.uid() or public.can_write_tax_data());
-
 drop policy if exists "audit_logs_insert_authenticated" on public.audit_logs;
-create policy "audit_logs_insert_authenticated"
-  on public.audit_logs for insert
-  to authenticated
-  with check (auth.uid() is not null);
 
--- 6. Storage Bucket Privat `tax-vault` & Policies
+-- Policy akses langsung untuk anon & authenticated
+drop policy if exists "companies_anon_all" on public.companies;
+create policy "companies_anon_all"
+  on public.companies for all
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "tax_docs_anon_all" on public.tax_documents;
+create policy "tax_docs_anon_all"
+  on public.tax_documents for all
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+drop policy if exists "audit_logs_anon_all" on public.audit_logs;
+create policy "audit_logs_anon_all"
+  on public.audit_logs for all
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+-- 6. Storage Bucket `tax-vault` & Policies Akses Langsung
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'tax-vault',
@@ -417,28 +319,13 @@ on conflict (id) do update set
   allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "tax_vault_read_authenticated" on storage.objects;
-create policy "tax_vault_read_authenticated"
-  on storage.objects for select
-  to authenticated
-  using (bucket_id = 'tax-vault');
-
 drop policy if exists "tax_vault_insert_writer" on storage.objects;
-create policy "tax_vault_insert_writer"
-  on storage.objects for insert
-  to authenticated
-  with check (bucket_id = 'tax-vault' and public.can_write_tax_data());
-
 drop policy if exists "tax_vault_update_writer" on storage.objects;
-create policy "tax_vault_update_writer"
-  on storage.objects for update
-  to authenticated
-  using (bucket_id = 'tax-vault' and public.can_write_tax_data());
-
 drop policy if exists "tax_vault_delete_admin" on storage.objects;
-create policy "tax_vault_delete_admin"
-  on storage.objects for delete
-  to authenticated
-  using (bucket_id = 'tax-vault' and public.is_admin());
 
--- Setelah user pertama mendaftar, jalankan manual untuk menjadikannya Admin:
--- update public.user_profiles set role = 'admin' where email = 'admin@perusahaananda.co.id';
+drop policy if exists "tax_vault_anon_all" on storage.objects;
+create policy "tax_vault_anon_all"
+  on storage.objects for all
+  to anon, authenticated
+  using (bucket_id = 'tax-vault')
+  with check (bucket_id = 'tax-vault');
