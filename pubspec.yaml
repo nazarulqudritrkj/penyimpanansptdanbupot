@@ -1,0 +1,27 @@
+name: penyimpanan
+description: "Aplikasi web penyimpanan dan manajemen arsip dokumen pajak (SPT & Bupot) dengan Flutter Web dan Supabase."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.11.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  supabase_flutter: ^2.8.4
+  provider: ^6.1.2
+  file_picker: ^8.1.7
+  intl: ^0.20.2
+  http: ^1.2.2
+  archive: ^4.0.2
+  web: ^1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
