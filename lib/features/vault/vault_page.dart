@@ -23,9 +23,11 @@ class _VaultPageState extends State<VaultPage> {
 
   VaultCompany? _selectedCompany;
   VaultFolder? _selectedFolder;
+  VaultMonth _selectedMonth = kVaultMonths.first;
 
   bool _loading = true;
   bool _uploading = false;
+  bool _zipping = false;
   String? _error;
 
   @override
@@ -34,6 +36,12 @@ class _VaultPageState extends State<VaultPage> {
     _service = VaultService(Supabase.instance.client);
     _loadCompanies();
   }
+
+  List<VaultFile> get _currentMonthFiles =>
+      _files.where((f) => f.monthKey == _selectedMonth.folderKey).toList();
+
+  int _fileCountForMonth(VaultMonth month) =>
+      _files.where((f) => f.monthKey == month.folderKey).length;
 
   Future<void> _loadCompanies({String? selectId}) async {
     setState(() {
@@ -176,7 +184,7 @@ class _VaultPageState extends State<VaultPage> {
     final name = await _promptName(
       title: 'Buat Folder di ${company.name}',
       label: 'Nama Folder',
-      hint: 'Contoh: SPT 2026 / Bupot PPh 23',
+      hint: 'Contoh: SPT 2026 / Bupot 2026',
     );
     if (name == null) return;
     try {
@@ -184,7 +192,7 @@ class _VaultPageState extends State<VaultPage> {
         companyId: company.id,
         name: name,
       );
-      _showSnack('Folder "$name" berhasil dibuat.');
+      _showSnack('Folder "$name" (Jan–Des) berhasil dibuat.');
       await _loadFolders(company.id, selectFolderId: created.id);
     } catch (e) {
       _showSnack('Gagal membuat folder: $e', isError: true);
@@ -196,7 +204,7 @@ class _VaultPageState extends State<VaultPage> {
     if (company == null) return;
     final ok = await _confirmDelete(
       'Hapus Folder "${folder.name}"?',
-      'Semua file di dalam folder ini akan ikut terhapus.',
+      'Semua file di seluruh bulan (Jan–Des) akan ikut terhapus.',
     );
     if (!ok) return;
     try {
@@ -234,15 +242,39 @@ class _VaultPageState extends State<VaultPage> {
       await _service.uploadFile(
         company: company,
         folder: folder,
+        month: _selectedMonth,
         fileName: file.name,
         bytes: bytes,
       );
-      _showSnack('File "${file.name}" berhasil diunggah.');
+      _showSnack(
+        'File "${file.name}" diunggah ke ${folder.name} / ${_selectedMonth.label}.',
+      );
       await _loadFiles(folder.id);
     } catch (e) {
       _showSnack('Upload gagal: $e', isError: true);
     } finally {
       if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  Future<void> _downloadFolderZip() async {
+    final company = _selectedCompany;
+    final folder = _selectedFolder;
+    if (company == null || folder == null) return;
+
+    setState(() => _zipping = true);
+    _showSnack('Menyiapkan file ZIP folder "${folder.name}"...');
+    try {
+      final count = await _service.downloadFolderAsZip(
+        company: company,
+        folder: folder,
+        files: _files,
+      );
+      _showSnack('Berhasil mengunduh folder "${folder.name}" ($count file).');
+    } catch (e) {
+      _showSnack('Gagal mengunduh folder: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _zipping = false);
     }
   }
 
@@ -307,6 +339,7 @@ class _VaultPageState extends State<VaultPage> {
   @override
   Widget build(BuildContext context) {
     final dateFmt = DateFormat('dd/MM/yyyy HH:mm');
+    final monthFiles = _currentMonthFiles;
 
     return Scaffold(
       body: Row(
@@ -360,7 +393,10 @@ class _VaultPageState extends State<VaultPage> {
                           child: Text(
                             'Belum ada PT.\nKlik "Tambah PT".',
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: AppTheme.sidebarText, fontSize: 12),
+                            style: TextStyle(
+                              color: AppTheme.sidebarText,
+                              fontSize: 12,
+                            ),
                           ),
                         )
                       : ListView.builder(
@@ -441,11 +477,11 @@ class _VaultPageState extends State<VaultPage> {
             ),
           ),
 
-          // Main Content: Folder & File
+          // Main Content: Folder -> Bulan (Jan–Des) -> File
           Expanded(
             child: Column(
               children: [
-                if (_loading || _uploading)
+                if (_loading || _uploading || _zipping)
                   const LinearProgressIndicator(minHeight: 3),
                 if (_error != null)
                   Container(
@@ -457,7 +493,10 @@ class _VaultPageState extends State<VaultPage> {
                     ),
                     child: Text(
                       _error!,
-                      style: const TextStyle(color: AppTheme.statusEmpty, fontSize: 13),
+                      style: const TextStyle(
+                        color: AppTheme.statusEmpty,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 Expanded(
@@ -465,7 +504,10 @@ class _VaultPageState extends State<VaultPage> {
                       ? const Center(
                           child: Text(
                             'Silakan buat atau pilih Nama PT di sebelah kiri.',
-                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 15),
+                            style: TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 15,
+                            ),
                           ),
                         )
                       : Padding(
@@ -473,7 +515,7 @@ class _VaultPageState extends State<VaultPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Header PT + aksi Folder & Upload
+                              // Header PT + aksi
                               Wrap(
                                 spacing: 12,
                                 runSpacing: 12,
@@ -494,7 +536,7 @@ class _VaultPageState extends State<VaultPage> {
                                       Text(
                                         _selectedFolder == null
                                             ? 'Pilih atau buat folder terlebih dahulu.'
-                                            : 'Folder aktif: ${_selectedFolder!.name}',
+                                            : 'Folder: ${_selectedFolder!.name}  ›  ${_selectedMonth.displayName}  (${_files.length} total file)',
                                         style: const TextStyle(
                                           color: AppTheme.textSecondary,
                                         ),
@@ -503,14 +545,40 @@ class _VaultPageState extends State<VaultPage> {
                                   ),
                                   Wrap(
                                     spacing: 10,
+                                    runSpacing: 8,
                                     children: [
                                       OutlinedButton.icon(
                                         onPressed: _addFolder,
-                                        icon: const Icon(Icons.create_new_folder_outlined),
+                                        icon: const Icon(
+                                          Icons.create_new_folder_outlined,
+                                        ),
                                         label: const Text('Buat Folder'),
                                       ),
+                                      if (_selectedFolder != null)
+                                        OutlinedButton.icon(
+                                          onPressed: (_zipping || _files.isEmpty)
+                                              ? null
+                                              : _downloadFolderZip,
+                                          icon: _zipping
+                                              ? const SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child: CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                  ),
+                                                )
+                                              : const Icon(
+                                                  Icons.folder_zip_rounded,
+                                                ),
+                                          label: Text(
+                                            _zipping
+                                                ? 'Mengemas ZIP...'
+                                                : 'Unduh Folder ${_selectedFolder!.name}',
+                                          ),
+                                        ),
                                       ElevatedButton.icon(
-                                        onPressed: (_selectedFolder == null || _uploading)
+                                        onPressed: (_selectedFolder == null ||
+                                                _uploading)
                                             ? null
                                             : _uploadSingleFile,
                                         icon: _uploading
@@ -524,16 +592,18 @@ class _VaultPageState extends State<VaultPage> {
                                               )
                                             : const Icon(Icons.upload_file_rounded),
                                         label: Text(
-                                          _uploading ? 'Mengunggah...' : 'Upload File',
+                                          _uploading
+                                              ? 'Mengunggah...'
+                                              : 'Upload ke ${_selectedMonth.label}',
                                         ),
                                       ),
                                     ],
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 18),
 
-                              // Daftar Folder
+                              // Daftar Folder Utama (mis. SPT 2026)
                               const Text(
                                 'Folder',
                                 style: TextStyle(
@@ -543,19 +613,21 @@ class _VaultPageState extends State<VaultPage> {
                               ),
                               const SizedBox(height: 8),
                               if (_folders.isEmpty)
-                                Card(
+                                const Card(
                                   child: Padding(
-                                    padding: const EdgeInsets.all(16),
+                                    padding: EdgeInsets.all(16),
                                     child: Row(
                                       children: [
-                                        const Icon(
+                                        Icon(
                                           Icons.folder_open_rounded,
                                           color: AppTheme.textMuted,
                                         ),
-                                        const SizedBox(width: 10),
-                                        const Text(
+                                        SizedBox(width: 10),
+                                        Text(
                                           'Belum ada folder. Klik "Buat Folder" untuk menambahkan.',
-                                          style: TextStyle(color: AppTheme.textMuted),
+                                          style: TextStyle(
+                                            color: AppTheme.textMuted,
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -628,12 +700,110 @@ class _VaultPageState extends State<VaultPage> {
                                     );
                                   }).toList(),
                                 ),
-                              const SizedBox(height: 20),
 
-                              // Daftar File
-                              const Text(
-                                'Daftar File',
-                                style: TextStyle(
+                              // Subfolder Bulan Jan–Des di dalam folder aktif
+                              if (_selectedFolder != null) ...[
+                                const SizedBox(height: 18),
+                                Text(
+                                  'Folder Bulan di "${_selectedFolder!.name}" (Jan – Des)',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: kVaultMonths.map((m) {
+                                    final selected =
+                                        _selectedMonth.number == m.number;
+                                    final count = _fileCountForMonth(m);
+                                    return InkWell(
+                                      borderRadius: BorderRadius.circular(10),
+                                      onTap: () =>
+                                          setState(() => _selectedMonth = m),
+                                      child: Container(
+                                        width: 108,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 9,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? AppTheme.primary
+                                              : AppTheme.surface,
+                                          borderRadius: BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: selected
+                                                ? AppTheme.primary
+                                                : AppTheme.border,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.folder_outlined,
+                                              size: 17,
+                                              color: selected
+                                                  ? Colors.white
+                                                  : const Color(0xFFF59E0B),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                m.label,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: selected
+                                                      ? Colors.white
+                                                      : AppTheme.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                            if (count > 0)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: selected
+                                                      ? Colors.white.withValues(
+                                                          alpha: 0.25,
+                                                        )
+                                                      : AppTheme.primarySoft,
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                ),
+                                                child: Text(
+                                                  '$count',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: selected
+                                                        ? Colors.white
+                                                        : AppTheme.primaryDark,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+
+                              const SizedBox(height: 18),
+
+                              // Daftar File di bulan aktif
+                              Text(
+                                _selectedFolder == null
+                                    ? 'Daftar File'
+                                    : 'File di ${_selectedFolder!.name} › ${_selectedMonth.displayName}',
+                                style: const TextStyle(
                                   fontWeight: FontWeight.w600,
                                   color: AppTheme.textSecondary,
                                 ),
@@ -645,22 +815,26 @@ class _VaultPageState extends State<VaultPage> {
                                       ? const Center(
                                           child: Text(
                                             'Pilih folder untuk melihat atau mengunggah file.',
-                                            style: TextStyle(color: AppTheme.textMuted),
+                                            style: TextStyle(
+                                              color: AppTheme.textMuted,
+                                            ),
                                           ),
                                         )
-                                      : _files.isEmpty
-                                          ? const Center(
+                                      : monthFiles.isEmpty
+                                          ? Center(
                                               child: Text(
-                                                'Folder ini masih kosong. Klik "Upload File".',
-                                                style: TextStyle(color: AppTheme.textMuted),
+                                                'Folder "${_selectedMonth.label}" masih kosong. Klik "Upload ke ${_selectedMonth.label}".',
+                                                style: const TextStyle(
+                                                  color: AppTheme.textMuted,
+                                                ),
                                               ),
                                             )
                                           : ListView.separated(
-                                              itemCount: _files.length,
+                                              itemCount: monthFiles.length,
                                               separatorBuilder: (_, _) =>
                                                   const Divider(height: 1),
                                               itemBuilder: (_, idx) {
-                                                final file = _files[idx];
+                                                final file = monthFiles[idx];
                                                 return ListTile(
                                                   leading: const Icon(
                                                     Icons.insert_drive_file_rounded,
@@ -674,7 +848,9 @@ class _VaultPageState extends State<VaultPage> {
                                                   ),
                                                   subtitle: Text(
                                                     '${VaultUtils.formatBytes(file.fileSizeBytes)} • ${dateFmt.format(file.createdAt.toLocal())}',
-                                                    style: const TextStyle(fontSize: 12),
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                    ),
                                                   ),
                                                   trailing: Row(
                                                     mainAxisSize: MainAxisSize.min,

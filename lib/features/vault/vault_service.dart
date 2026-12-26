@@ -1,6 +1,8 @@
 import 'dart:typed_data';
+import 'package:archive/archive.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/config/app_config.dart';
+import '../../core/utils/web_download_helper.dart';
 import 'vault_models.dart';
 
 class VaultService {
@@ -29,7 +31,6 @@ class VaultService {
   }
 
   Future<void> deleteCompany(VaultCompany company) async {
-    // Hapus file fisik di storage terlebih dahulu
     final files = await _client
         .from('vault_files')
         .select('storage_path')
@@ -96,6 +97,7 @@ class VaultService {
   Future<VaultFile> uploadFile({
     required VaultCompany company,
     required VaultFolder folder,
+    required VaultMonth month,
     required String fileName,
     required Uint8List bytes,
   }) async {
@@ -107,6 +109,7 @@ class VaultService {
     final storagePath = VaultUtils.buildStoragePath(
       companyName: company.name,
       folderName: folder.name,
+      month: month,
       fileName: fileName,
     );
 
@@ -136,6 +139,57 @@ class VaultService {
     return await _client.storage
         .from(AppConfig.storageBucket)
         .createSignedUrl(file.storagePath, 600);
+  }
+
+  /// Mengunduh seluruh file di dalam 1 folder (semua bulan Jan–Des)
+  /// dan mengemasnya menjadi 1 file `.ZIP` terstruktur per bulan.
+  Future<int> downloadFolderAsZip({
+    required VaultCompany company,
+    required VaultFolder folder,
+    required List<VaultFile> files,
+  }) async {
+    if (files.isEmpty) {
+      throw Exception('Folder "${folder.name}" belum memiliki file untuk diunduh.');
+    }
+
+    final archive = Archive();
+    final usedPaths = <String>{};
+    final rootFolder = VaultUtils.sanitizeSegment(folder.name);
+    int added = 0;
+
+    for (final file in files) {
+      final bytes = await _client.storage
+          .from(AppConfig.storageBucket)
+          .download(file.storagePath);
+
+      final monthFolder = VaultUtils.sanitizeSegment(file.monthDisplayName);
+      final safeName = VaultUtils.sanitizeSegment(file.fileName);
+      var entryPath = '$rootFolder/$monthFolder/$safeName';
+
+      if (usedPaths.contains(entryPath)) {
+        final dot = entryPath.lastIndexOf('.');
+        final suffix = '_${file.id.substring(0, file.id.length < 6 ? file.id.length : 6)}';
+        entryPath = dot > 0
+            ? '${entryPath.substring(0, dot)}$suffix${entryPath.substring(dot)}'
+            : '$entryPath$suffix';
+      }
+      usedPaths.add(entryPath);
+
+      archive.addFile(ArchiveFile(entryPath, bytes.length, bytes));
+      added++;
+    }
+
+    final encoded = ZipEncoder().encode(archive);
+    final zipBytes = Uint8List.fromList(encoded);
+    final zipName =
+        '${VaultUtils.sanitizeSegment(company.name)}_${VaultUtils.sanitizeSegment(folder.name)}.zip';
+
+    WebDownloadHelper.downloadBytes(
+      bytes: zipBytes,
+      fileName: zipName,
+      mimeType: 'application/zip',
+    );
+    return added;
   }
 
   Future<void> deleteFile(VaultFile file) async {

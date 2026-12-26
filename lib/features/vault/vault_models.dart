@@ -45,6 +45,32 @@ class VaultFolder {
   }
 }
 
+class VaultMonth {
+  final int number;
+  final String code;
+  final String label;
+
+  const VaultMonth(this.number, this.code, this.label);
+
+  String get folderKey => '$code-$label';
+  String get displayName => '$code - $label';
+}
+
+const List<VaultMonth> kVaultMonths = [
+  VaultMonth(1, '01', 'Jan'),
+  VaultMonth(2, '02', 'Feb'),
+  VaultMonth(3, '03', 'Mar'),
+  VaultMonth(4, '04', 'Apr'),
+  VaultMonth(5, '05', 'Mei'),
+  VaultMonth(6, '06', 'Jun'),
+  VaultMonth(7, '07', 'Jul'),
+  VaultMonth(8, '08', 'Agu'),
+  VaultMonth(9, '09', 'Sep'),
+  VaultMonth(10, '10', 'Okt'),
+  VaultMonth(11, '11', 'Nov'),
+  VaultMonth(12, '12', 'Des'),
+];
+
 class VaultFile {
   final String id;
   final String companyId;
@@ -65,6 +91,29 @@ class VaultFile {
     required this.mimeType,
     required this.createdAt,
   });
+
+  /// Mengambil folder bulan dari segment `storage_path`:
+  /// `{PT}/{Folder}/{01-Jan}/{ts}_{fileName}`.
+  /// Jika file lama belum punya subfolder bulan, dikembalikan null.
+  String? get monthKey {
+    final parts = storagePath.split('/');
+    if (parts.length >= 4) {
+      final candidate = parts[2];
+      for (final m in kVaultMonths) {
+        if (m.folderKey == candidate) return m.folderKey;
+      }
+    }
+    return null;
+  }
+
+  String get monthDisplayName {
+    final key = monthKey;
+    if (key == null) return 'Lainnya';
+    for (final m in kVaultMonths) {
+      if (m.folderKey == key) return m.displayName;
+    }
+    return key;
+  }
 
   factory VaultFile.fromJson(Map<String, dynamic> json) {
     return VaultFile(
@@ -97,13 +146,14 @@ class VaultUtils {
   static String buildStoragePath({
     required String companyName,
     required String folderName,
+    required VaultMonth month,
     required String fileName,
   }) {
     final pt = sanitizeSegment(companyName);
     final folder = sanitizeSegment(folderName);
     final ts = DateTime.now().millisecondsSinceEpoch;
     final safeFile = sanitizeSegment(fileName);
-    return '$pt/$folder/${ts}_$safeFile';
+    return '$pt/$folder/${month.folderKey}/${ts}_$safeFile';
   }
 
   static String formatBytes(int bytes) {
